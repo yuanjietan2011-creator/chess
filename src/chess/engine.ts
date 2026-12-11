@@ -90,6 +90,8 @@ export interface GameState {
   endMessage: string;
   inCheck: boolean;
   themeIdx: number;
+  halfMoveClock: number;
+  positionCounts: Record<string, number>;
 }
 
 export function inRange(...args: number[]): boolean {
@@ -408,9 +410,9 @@ export function calcMovesForGrid(
         const clear =
           grid[row][1] === null && grid[row][2] === null && grid[row][3] === null;
         if (clear) {
-          const moveR: Move = { initial: { row, col: 0 }, final: { row, col: 3 } };
+          const passK: Move = { initial: { row, col }, final: { row, col: 3 } };
           const moveK: Move = { initial: { row, col }, final: { row, col: 2 } };
-          if (!inCheckAfterMove(grid, piece, moveK) && !inCheckAfterMove(grid, leftRook, moveR)) {
+          if (!inCheckAfterMove(grid, piece, passK) && !inCheckAfterMove(grid, piece, moveK)) {
             moves.push(moveK);
           }
         }
@@ -420,9 +422,9 @@ export function calcMovesForGrid(
       if (rightRook && rightRook.name === 'rook' && !rightRook.moved) {
         const clear = grid[row][5] === null && grid[row][6] === null;
         if (clear) {
-          const moveR: Move = { initial: { row, col: 7 }, final: { row, col: 5 } };
+          const passK: Move = { initial: { row, col }, final: { row, col: 5 } };
           const moveK: Move = { initial: { row, col }, final: { row, col: 6 } };
-          if (!inCheckAfterMove(grid, piece, moveK) && !inCheckAfterMove(grid, rightRook, moveR)) {
+          if (!inCheckAfterMove(grid, piece, passK) && !inCheckAfterMove(grid, piece, moveK)) {
             moves.push(moveK);
           }
         }
@@ -445,6 +447,116 @@ export function hasLegalMoves(grid: BoardGrid, color: PieceColor): boolean {
     }
   }
   return false;
+}
+
+export function isInsufficientMaterial(grid: BoardGrid): boolean {
+  let whiteKnights = 0;
+  let blackKnights = 0;
+  const whiteBishopColors: number[] = [];
+  const blackBishopColors: number[] = [];
+
+  for (let r = 0; r < ROWS; r += 1) {
+    for (let c = 0; c < COLS; c += 1) {
+      const p = grid[r][c];
+      if (!p || p.name === 'king') continue;
+
+      if (p.name === 'pawn' || p.name === 'rook' || p.name === 'queen') {
+        return false;
+      }
+
+      if (p.name === 'knight') {
+        if (p.color === 'white') whiteKnights += 1;
+        else blackKnights += 1;
+      } else if (p.name === 'bishop') {
+        const sqColor = (r + c) % 2;
+        if (p.color === 'white') whiteBishopColors.push(sqColor);
+        else blackBishopColors.push(sqColor);
+      }
+    }
+  }
+
+  const whiteMinors = whiteKnights + whiteBishopColors.length;
+  const blackMinors = blackKnights + blackBishopColors.length;
+
+  // King vs King
+  if (whiteMinors === 0 && blackMinors === 0) {
+    return true;
+  }
+
+  // King + single minor piece vs King
+  if (
+    (whiteMinors === 1 && blackMinors === 0) ||
+    (blackMinors === 1 && whiteMinors === 0)
+  ) {
+    return true;
+  }
+
+  // Only Kings and Bishops remain, and all Bishops sit on the same square color
+  if (whiteKnights === 0 && blackKnights === 0) {
+    const allBishops = [...whiteBishopColors, ...blackBishopColors];
+    if (allBishops.length > 0 && allBishops.every((c) => c === allBishops[0])) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function getPositionKey(grid: BoardGrid, nextPlayer: PieceColor): string {
+  const boardParts: string[] = [];
+  let enPassantSquare = '-';
+
+  for (let r = 0; r < ROWS; r += 1) {
+    let emptyRun = 0;
+    let rowStr = '';
+    for (let c = 0; c < COLS; c += 1) {
+      const p = grid[r][c];
+      if (!p) {
+        emptyRun += 1;
+      } else {
+        if (emptyRun > 0) {
+          rowStr += String(emptyRun);
+          emptyRun = 0;
+        }
+        const codeMap: Record<PieceName, string> = {
+          pawn: 'p',
+          knight: 'n',
+          bishop: 'b',
+          rook: 'r',
+          queen: 'q',
+          king: 'k',
+        };
+        const ch = codeMap[p.name];
+        rowStr += p.color === 'white' ? ch.toUpperCase() : ch;
+        if (p.name === 'pawn' && p.enPassant) {
+          enPassantSquare = `${ALPHACOLS[c]}${ROWS - r}`;
+        }
+      }
+    }
+    if (emptyRun > 0) rowStr += String(emptyRun);
+    boardParts.push(rowStr);
+  }
+
+  const canCastle = (color: PieceColor) => {
+    const row = color === 'white' ? 7 : 0;
+    const king = grid[row][4];
+    if (!king || king.name !== 'king' || king.color !== color || king.moved) {
+      return '';
+    }
+    let rights = '';
+    const rRook = grid[row][7];
+    if (rRook && rRook.name === 'rook' && rRook.color === color && !rRook.moved) {
+      rights += color === 'white' ? 'K' : 'k';
+    }
+    const lRook = grid[row][0];
+    if (lRook && lRook.name === 'rook' && lRook.color === color && !lRook.moved) {
+      rights += color === 'white' ? 'Q' : 'q';
+    }
+    return rights;
+  };
+
+  const castling = `${canCastle('white')}${canCastle('black')}` || '-';
+  return `${boardParts.join('/')} ${nextPlayer[0]} ${castling} ${enPassantSquare}`;
 }
 
 export function setTrueEnPassant(grid: BoardGrid, movedPieceId: string | null): void {
@@ -483,17 +595,28 @@ export function executeMove(
   const nextGrid = cloneGrid(state.grid);
   const pieceToMove = nextGrid[from.row][from.col]!;
   const normalCapture = nextGrid[to.row][to.col] !== null;
+  const isPawnMove = pieceToMove.name === 'pawn';
+  const movedTwoSquares = isPawnMove && Math.abs(to.row - from.row) === 2;
 
   const { capturedByEnPassant } = applyRawMove(nextGrid, pieceToMove, matchingMove, false);
+  const captured = normalCapture || capturedByEnPassant;
 
-  if (pieceToMove.name === 'pawn') {
-    const movedOrPromoted = nextGrid[to.row][to.col];
-    setTrueEnPassant(nextGrid, movedOrPromoted?.name === 'pawn' ? movedOrPromoted.id : null);
-  }
+  // Clear en passant from all pawns; only enable for a pawn that just moved 2 squares
+  const movedOrPromoted = nextGrid[to.row][to.col];
+  const enPassantTargetId =
+    movedTwoSquares && movedOrPromoted?.name === 'pawn' ? movedOrPromoted.id : null;
+  setTrueEnPassant(nextGrid, enPassantTargetId);
 
   const nextPlayer: PieceColor = state.nextPlayer === 'white' ? 'black' : 'white';
   const nextInCheck = isInCheck(nextGrid, nextPlayer);
   const anyLegal = hasLegalMoves(nextGrid, nextPlayer);
+
+  const halfMoveClock = isPawnMove || captured ? 0 : state.halfMoveClock + 1;
+  const posKey = getPositionKey(nextGrid, nextPlayer);
+  const positionCounts = {
+    ...state.positionCounts,
+    [posKey]: (state.positionCounts[posKey] ?? 0) + 1,
+  };
 
   let gameOver = false;
   let winner: PieceColor | 'draw' | null = null;
@@ -510,6 +633,18 @@ export function executeMove(
       winner = 'draw';
       endMessage = 'Stalemate! Draw';
     }
+  } else if (isInsufficientMaterial(nextGrid)) {
+    gameOver = true;
+    winner = 'draw';
+    endMessage = 'Draw! Insufficient Material';
+  } else if (positionCounts[posKey] >= 3) {
+    gameOver = true;
+    winner = 'draw';
+    endMessage = 'Draw! Repetition';
+  } else if (halfMoveClock >= 100) {
+    gameOver = true;
+    winner = 'draw';
+    endMessage = 'Draw! 50-Move Rule';
   }
 
   return {
@@ -523,10 +658,12 @@ export function executeMove(
       winner,
       endMessage,
       inCheck: nextInCheck,
+      halfMoveClock,
+      positionCounts,
     },
     result: {
       moved: true,
-      captured: normalCapture || capturedByEnPassant,
+      captured,
     },
   };
 }
@@ -535,8 +672,10 @@ export function createInitialGameState(
   scores = { white: 0, black: 0 },
   themeIdx = 0,
 ): GameState {
+  const grid = createInitialGrid();
+  const initialPosKey = getPositionKey(grid, 'white');
   return {
-    grid: createInitialGrid(),
+    grid,
     nextPlayer: 'white',
     lastMove: null,
     scores,
@@ -545,5 +684,7 @@ export function createInitialGameState(
     endMessage: '',
     inCheck: false,
     themeIdx,
+    halfMoveClock: 0,
+    positionCounts: { [initialPosKey]: 1 },
   };
 }
