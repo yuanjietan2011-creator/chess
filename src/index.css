@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #18181b;
+    color: #f4f4f5;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}

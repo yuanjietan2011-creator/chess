@@ -1,0 +1,6 @@
+{
+  "name": "Chess",
+  "description": "Playable two-player chess in any browser across phone, tablet, laptop, and desktop.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
